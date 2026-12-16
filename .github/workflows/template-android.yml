@@ -13,50 +13,87 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download actual free template from publisher
         run: |
-          python3 -m pip install playwright
-          python3 -m playwright install --with-deps chromium
+          python3 -m pip install requests beautifulsoup4
           python3 - <<'PY'
-          from playwright.sync_api import sync_playwright
-          import pathlib, zipfile
-          out = pathlib.Path('/tmp/mobile-tycoon.zip')
-          with sync_playwright() as p:
-              browser = p.chromium.launch(headless=True)
-              context = browser.new_context(accept_downloads=True)
-              page = context.new_page()
+          import requests, pathlib, zipfile, re, urllib.parse, os
+          from bs4 import BeautifulSoup
+          s=requests.Session()
+          s.headers['User-Agent']='Mozilla/5.0'
+          base='https://store.godotengine.org'
+          slug='awangard-tv/mobile-tycoon-template-lite-edition'
+          out=pathlib.Path('/tmp/mobile-tycoon.zip')
+          def attempt(url):
               try:
-                  page.goto('https://store.godotengine.org/asset/awangard-tv/mobile-tycoon-template-lite-edition/',wait_until='domcontentloaded',timeout=45000)
-                  button = page.get_by_text('Download (',exact=False).first
-                  with page.expect_download(timeout=20000) as d:
-                      button.click(timeout=10000)
-                  d.value.save_as(out)
-              except Exception as e:
-                  print('Store download unavailable:',str(e)[:500])
-              if not out.exists() or not zipfile.is_zipfile(out):
-                  page.goto('https://awangard-games.itch.io/mobile-tycoon-template-lite-demo',wait_until='domcontentloaded',timeout=45000)
-                  page.get_by_text('Download Now',exact=True).first.click(timeout=15000)
-                  skip = page.get_by_text('No thanks, just take me to the downloads',exact=False).first
-                  skip.click(timeout=15000)
-                  page.get_by_text('MobileTycoonTemplate_v0.2_Lite.zip',exact=False).first.wait_for(timeout=20000)
-                  with page.expect_download(timeout=30000) as d:
-                      page.get_by_role('button',name='Download',exact=True).first.click(timeout=10000)
-                  d.value.save_as(out)
-              browser.close()
-          assert zipfile.is_zipfile(out), 'Publisher download is not a ZIP'
-          dest = pathlib.Path('/tmp/template-source')
+                  r=s.get(url,timeout=25)
+                  print('GET',urllib.parse.urlsplit(url).netloc,r.status_code,len(r.content),r.headers.get('Content-Type'))
+                  if r.content[:4]==b'PK\x03\x04':
+                      out.write_bytes(r.content)
+                      return True
+              except requests.RequestException as e:
+                  print(str(e)[:300])
+              return False
+          def links(obj):
+              if isinstance(obj,dict):
+                  for k,v in obj.items():
+                      if isinstance(v,str) and ('download' in k.lower() or 'archive' in k.lower() or 'file' in k.lower() or '.zip' in v.lower()) and (v.startswith('https://') or v.startswith('/')):
+                          yield urllib.parse.urljoin(base,v)
+                      elif isinstance(v,(dict,list)):
+                          yield from links(v)
+              elif isinstance(obj,list):
+                  for item in obj:
+                      yield from links(item)
+          try:
+              api=s.get(base+'/api/v1/releases/'+slug+'/?stable_only=true',timeout=25)
+              print('Release API',api.status_code,api.text[:2500])
+              if api.ok:
+                  for url in dict.fromkeys(links(api.json())):
+                      if attempt(url): break
+          except Exception as e: print('Release API unavailable',str(e)[:300])
+          if not out.exists():
+              try:
+                  page=s.get(base+'/asset/'+slug+'/',timeout=25)
+                  print('Store page',page.status_code,page.url,len(page.content))
+                  soup=BeautifulSoup(page.text,'html.parser')
+                  for el in soup.select('a[href], [hx-get]'):
+                      href=el.get('href') or el.get('hx-get') or ''
+                      if ('download' in href.lower() or '.zip' in href.lower()) and href:
+                          if attempt(urllib.parse.urljoin(page.url,href)): break
+              except Exception as e: print('Store unavailable',str(e)[:300])
+          if not out.exists():
+              url='https://awangard-games.itch.io/mobile-tycoon-template-lite-demo'
+              page=s.get(url,timeout=25)
+              print('Itch page',page.status_code,page.url,len(page.content))
+              soup=BeautifulSoup(page.text,'html.parser')
+              # Only the publisher's public download flow; no login or payment bypass.
+              for el in soup.select('a[href]'):
+                  href=el.get('href','')
+                  if 'download' in href.lower() and ('Download' in el.get_text() or '.zip' in href.lower()):
+                      if attempt(urllib.parse.urljoin(page.url,href)): break
+              if not out.exists():
+                  for el in soup.select('[data-upload_id], [data-upload-id]'):
+                      uid=el.get('data-upload_id') or el.get('data-upload-id')
+                      if uid and str(uid).isdigit():
+                          r=s.post(url+'/file/'+uid,data={},headers={'Referer':url,'X-Requested-With':'XMLHttpRequest'},timeout=20)
+                          if r.ok:
+                              try:
+                                  target=r.json().get('url')
+                                  if target and attempt(target): break
+                              except ValueError: pass
+          assert out.exists() and zipfile.is_zipfile(out),'Official free archive unavailable'
+          dest=pathlib.Path('/tmp/template-source')
           dest.mkdir()
           with zipfile.ZipFile(out) as z:
               for item in z.infolist():
                   assert (dest/item.filename).resolve().is_relative_to(dest.resolve()),item.filename
               z.extractall(dest)
-          projects = list(dest.rglob('project.godot'))
-          assert projects, 'No Godot project in publisher download'
-          project = projects[0].parent
-          print('Downloaded real template:',out.stat().st_size,'bytes')
-          print('Project:',project)
+          projects=list(dest.rglob('project.godot'))
+          assert projects,'No Godot project in archive'
+          project=projects[0].parent
+          print('Downloaded template',out.stat().st_size,'bytes',project)
           for path in sorted(project.rglob('*')):
-              if path.is_file() and ('license' in path.name.lower() or 'readme' in path.name.lower()):
+              if path.is_file() and 'license' in path.name.lower():
                   print(path.relative_to(project),path.read_text(errors='replace')[:2500])
-          with open(__import__('os').environ['GITHUB_ENV'],'a') as env:
+          with open(os.environ['GITHUB_ENV'],'a') as env:
               env.write('TEMPLATE_PROJECT='+str(project)+'\n')
           PY
       - uses: actions/setup-java@v4
