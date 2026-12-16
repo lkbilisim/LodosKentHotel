@@ -1,0 +1,125 @@
+name: Build ready Mobile Tycoon template
+on:
+  push:
+    branches: [template-base]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download actual free template from publisher
+        run: |
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import pathlib, zipfile
+          out = pathlib.Path('/tmp/mobile-tycoon.zip')
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context(accept_downloads=True)
+              page = context.new_page()
+              try:
+                  page.goto('https://store.godotengine.org/asset/awangard-tv/mobile-tycoon-template-lite-edition/',wait_until='domcontentloaded',timeout=45000)
+                  button = page.get_by_text('Download (',exact=False).first
+                  with page.expect_download(timeout=20000) as d:
+                      button.click(timeout=10000)
+                  d.value.save_as(out)
+              except Exception as e:
+                  print('Store download unavailable:',str(e)[:500])
+              if not out.exists() or not zipfile.is_zipfile(out):
+                  page.goto('https://awangard-games.itch.io/mobile-tycoon-template-lite-demo',wait_until='domcontentloaded',timeout=45000)
+                  page.get_by_text('Download Now',exact=True).first.click(timeout=15000)
+                  skip = page.get_by_text('No thanks, just take me to the downloads',exact=False).first
+                  skip.click(timeout=15000)
+                  page.get_by_text('MobileTycoonTemplate_v0.2_Lite.zip',exact=False).first.wait_for(timeout=20000)
+                  with page.expect_download(timeout=30000) as d:
+                      page.get_by_role('button',name='Download',exact=True).first.click(timeout=10000)
+                  d.value.save_as(out)
+              browser.close()
+          assert zipfile.is_zipfile(out), 'Publisher download is not a ZIP'
+          dest = pathlib.Path('/tmp/template-source')
+          dest.mkdir()
+          with zipfile.ZipFile(out) as z:
+              for item in z.infolist():
+                  assert (dest/item.filename).resolve().is_relative_to(dest.resolve()),item.filename
+              z.extractall(dest)
+          projects = list(dest.rglob('project.godot'))
+          assert projects, 'No Godot project in publisher download'
+          project = projects[0].parent
+          print('Downloaded real template:',out.stat().st_size,'bytes')
+          print('Project:',project)
+          for path in sorted(project.rglob('*')):
+              if path.is_file() and ('license' in path.name.lower() or 'readme' in path.name.lower()):
+                  print(path.relative_to(project),path.read_text(errors='replace')[:2500])
+          with open(__import__('os').environ['GITHUB_ENV'],'a') as env:
+              env.write('TEMPLATE_PROJECT='+str(project)+'\n')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install SDK
+        run: sdkmanager --install "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+      - name: Install Godot 4.7.2
+        run: |
+          set -euo pipefail
+          base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          sudo install -m 755 /tmp/godot/Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot
+          curl -fL --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o /tmp/templates.tpz
+          unzip -q /tmp/templates.tpz -d /tmp/godot-templates
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          mv /tmp/godot-templates/templates "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+      - name: Configure independent Android test build
+        run: |
+          mkdir -p "$HOME/.android" "$HOME/.config/godot" "$GITHUB_WORKSPACE/build"
+          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          EOF
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey" >> "$GITHUB_ENV"
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android" >> "$GITHUB_ENV"
+          cp export_presets.cfg "$TEMPLATE_PROJECT/export_presets.cfg"
+          sed -i 's/com.lkbilisim.hotel/com.lkbilisim.tycoontest/g;s/LodosKent Hotel/Mobile Tycoon Template Test/g' "$TEMPLATE_PROJECT/export_presets.cfg"
+          python3 - <<'PY'
+          import pathlib,os,re
+          p=pathlib.Path(os.environ['TEMPLATE_PROJECT'])/'project.godot'
+          s=p.read_text()
+          key='textures/vram_compression/import_etc2_astc'
+          if re.search('^'+re.escape(key)+'=',s,re.M):
+              s=re.sub('^'+re.escape(key)+'=.*$',key+'=true',s,flags=re.M)
+          elif '[rendering]' in s:
+              s=s.replace('[rendering]','[rendering]\n'+key+'=true',1)
+          else:
+              s+='\n[rendering]\n'+key+'=true\n'
+          p.write_text(s)
+          PY
+      - name: Import, test and export template APK
+        run: |
+          set -euo pipefail
+          godot --headless --editor --path "$TEMPLATE_PROJECT" --import 2>&1 | tee import.log
+          if grep -E 'SCRIPT ERROR|Parse Error|Failed to load script' import.log; then exit 1; fi
+          godot --headless --path "$TEMPLATE_PROJECT" --quit-after 120 2>&1 | tee smoke.log
+          if grep -E 'SCRIPT ERROR|Parse Error|Failed to load script' smoke.log; then exit 1; fi
+          godot --headless --verbose --path "$TEMPLATE_PROJECT" --export-debug Android "$GITHUB_WORKSPACE/build/MobileTycoonTemplate-Test.apk"
+          test -s build/MobileTycoonTemplate-Test.apk
+          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose build/MobileTycoonTemplate-Test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MobileTycoonTemplate-Android-test
+          path: build/MobileTycoonTemplate-Test.apk
+          if-no-files-found: error
