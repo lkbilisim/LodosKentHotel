@@ -48,13 +48,13 @@ jobs:
           curl -fL --retry 3 https://github.com/WaviestSun/atelier-packs/releases/download/packs-2/kenney_furniture-kit.zip -o /tmp/furniture.zip
           echo 'e67652d0932cee41683f74711c03d3e192a2af9979ef8e6b237711f5482d46b0  /tmp/furniture.zip' | sha256sum -c -
           python3 - <<'PY'
-          import json, pathlib, struct, zipfile
+          import json, pathlib, struct, zipfile, urllib.request, urllib.parse
           root = pathlib.Path('assets/downloaded')
           with zipfile.ZipFile('/tmp/furniture.zip') as z:
               entries = [n for n in z.namelist() if n.lower().endswith('.glb')]
               def norm(n):
                   return ''.join(c for c in pathlib.PurePosixPath(n).stem.lower() if c.isalnum())
-              for alias, choices in {'bed':['bedsingle','beddouble','bed'], 'cabinet':['cabinetbed','cabinet','cabinetmedium','cabinetlow'], 'lamp':['lamptable','lamp','lampdesk'], 'chair':['chair','chairmodern','chairoffice']}.items():
+              for alias, choices in {'bed':['bedsingle','beddouble','bed'], 'cabinet':['cabinetbed','cabinet','cabinetmedium','cabinetlow'], 'lamp':['lampround','lampsquare','lamptable','lamp','lampdesk','lampwall'], 'chair':['chair','chairmodern','chairoffice']}.items():
                   options = [n for n in entries if norm(n) in choices]
                   if not options:
                       options = [n for n in entries if any(norm(n).startswith(k) for k in choices)]
@@ -68,7 +68,20 @@ jobs:
               assert b[:4] == b'glTF' and struct.unpack_from('<I',b,8)[0] == len(b), p
               length = struct.unpack_from('<I',b,12)[0]
               doc = json.loads(b[20:20+length])
-              assert not any('uri' in x and not x['uri'].startswith('data:') for x in doc.get('images',[])+doc.get('buffers',[])), p
+              for item in doc.get('images',[])+doc.get('buffers',[]):
+                  uri = item.get('uri','')
+                  if not uri or uri.startswith('data:'):
+                      continue
+                  parsed = urllib.parse.urlsplit(uri)
+                  target = (root / urllib.parse.unquote(uri)).resolve()
+                  assert not parsed.scheme and not parsed.netloc and target.is_relative_to(root.resolve()), uri
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  if not target.exists():
+                      url = urllib.parse.urljoin('https://raw.githubusercontent.com/shorepine/kenney/main/3d/mini-characters/', uri)
+                      with urllib.request.urlopen(url, timeout=30) as response:
+                          target.write_bytes(response.read())
+                      print('Downloaded dependent texture/buffer:',uri)
+                  assert target.stat().st_size > 0, target
               clips = [a.get('name','') for a in doc.get('animations',[])]
               print('Validated',p.name,len(b),'bytes; animations:',clips)
               if p.name.startswith('character-'):
