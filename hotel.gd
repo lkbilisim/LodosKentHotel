@@ -12,6 +12,7 @@ var rooms: Array = []
 var guests: Array = []
 var player: Node3D
 var player_limbs: Array = []
+var actor_serial: int = 0
 var camera: Camera3D
 var cash_label: Label
 var info_label: Label
@@ -84,6 +85,21 @@ func sign_at(parent: Node3D, p: Vector3, msg: String, tint: Color = Color.WHITE)
 func actor(c: Color) -> Dictionary:
 	var root := Node3D.new()
 	add_child(root)
+	var names := ["character-male-c","character-female-c","character-male-e","character-female-f"]
+	var model_name: String = names[actor_serial % names.size()]
+	actor_serial += 1
+	var asset_path := "res://assets/downloaded/" + model_name + ".glb"
+	if ResourceLoader.exists(asset_path):
+		var scene = load(asset_path)
+		if scene is PackedScene:
+			var model: Node3D = scene.instantiate()
+			root.add_child(model)
+			model.scale = Vector3.ONE * 1.4
+			var animation_nodes := model.find_children("*", "AnimationPlayer", true, false)
+			if not animation_nodes.is_empty():
+				return {"node":root,"limbs":[animation_nodes[0]]}
+			return {"node":root,"limbs":[]}
+	# Emergency fallback for local editing only.
 	ball(root, Vector3(0,1.14,0), Vector3(0.54,0.56,0.54), Color("#efb88e"))
 	ball(root, Vector3(0,1.36,-0.035), Vector3(0.55,0.28,0.55), Color("#46342e"))
 	box(root, Vector3(0,0.73,0), Vector3(0.49,0.5,0.34), c)
@@ -104,6 +120,19 @@ func actor(c: Color) -> Dictionary:
 	return {"node":root,"limbs":limbs}
 
 func animate(limbs: Array, speed: float, phase: float) -> void:
+	if limbs.size() == 1 and limbs[0] is AnimationPlayer:
+		var ap: AnimationPlayer = limbs[0]
+		var desired := "walk" if speed > 0.06 else "idle"
+		var selected := ""
+		for clip in ap.get_animation_list():
+			var clip_name := String(clip).to_lower()
+			if desired in clip_name and "back" not in clip_name and "left" not in clip_name and "right" not in clip_name:
+				selected = String(clip)
+				break
+		if selected != "" and (ap.current_animation != selected or not ap.is_playing()):
+			ap.get_animation(selected).loop_mode = Animation.LOOP_LINEAR
+			ap.play(selected, 0.15)
+		return
 	for i in range(limbs.size()):
 		var direction: float = 1.0 if i == 0 or i == 3 else -1.0
 		limbs[i].rotation.x = sin(phase*9.0)*0.52*speed*direction
@@ -162,8 +191,8 @@ func build_world() -> void:
 func zone(p: Vector3,c: Color) -> void:
 	box(self,p+Vector3(0,0.065,0),Vector3(2.05,0.04,1.5),c)
 
-func external_bed(parent: Node3D,p: Vector3) -> bool:
-	var path := "res://assets/downloaded/bed.glb"
+func external_prop(parent: Node3D,p: Vector3, asset: String, factor: float) -> bool:
+	var path := "res://assets/downloaded/" + asset + ".glb"
 	if not ResourceLoader.exists(path):
 		return false
 	var res = load(path)
@@ -171,7 +200,7 @@ func external_bed(parent: Node3D,p: Vector3) -> bool:
 		var model: Node3D = res.instantiate()
 		parent.add_child(model)
 		model.position = p
-		model.scale = Vector3.ONE*1.25
+		model.scale = Vector3.ONE*factor
 		return true
 	return false
 
@@ -187,14 +216,16 @@ func build_room(i: int) -> void:
 	box(root,Vector3(1.77,0.48,-1.1),Vector3(1.35,1,0.15),Color("#668594"))
 	var furnishings := Node3D.new()
 	root.add_child(furnishings)
-	if not external_bed(furnishings,Vector3(-0.85,0.1,-5.2)):
+	if not external_prop(furnishings,Vector3(-0.85,0.1,-5.2),"bed",1.25):
 		box(furnishings,Vector3(-0.8,0.3,-5.15),Vector3(1.6,0.45,2.45),Color("#a87c55"))
 		box(furnishings,Vector3(-0.8,0.57,-5.15),Vector3(1.52,0.23,2.30),Color("#faf6ec"))
 		box(furnishings,Vector3(-0.8,0.72,-4.75),Vector3(1.53,0.10,1.50),Color("#438aa8"))
 		box(furnishings,Vector3(-0.8,0.76,-6.0),Vector3(1.28,0.23,0.42),Color("#ffffff"))
 		box(furnishings,Vector3(-0.8,0.64,-6.35),Vector3(1.65,0.8,0.12),Color("#916044"))
-	box(furnishings,Vector3(1.55,0.45,-5.9),Vector3(0.95,0.9,1.1),Color("#b88f6c"))
-	box(furnishings,Vector3(1.55,0.98,-5.9),Vector3(0.24,0.3,0.24),Color("#e8c574"))
+	if not external_prop(furnishings,Vector3(1.55,0.1,-5.9),"cabinet",1.15):
+		box(furnishings,Vector3(1.55,0.45,-5.9),Vector3(0.95,0.9,1.1),Color("#b88f6c"))
+	external_prop(furnishings,Vector3(1.55,0.95,-5.9),"lamp",0.8)
+	external_prop(furnishings,Vector3(1.45,0.1,-3.65),"chair",1.0)
 	zone(Vector3(ROOM_X[i],0,-2.2),Color("#f2e2a5"))
 	var label := sign_at(root,Vector3(0,1.5,-2.0),"")
 	room_labels.append(label)
