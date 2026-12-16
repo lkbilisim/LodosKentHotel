@@ -15,11 +15,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34"
+          sdkmanager --install "platform-tools" "build-tools;34.0.0" "platforms;android-34"
       - name: Install Godot 4.4.1
         shell: bash
         run: |
@@ -90,7 +91,8 @@ jobs:
           godot --headless --path . --export-debug Android build/LodosKentHotel.apk 2>&1 | tee export.log
           test -s build/LodosKentHotel.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose build/LodosKentHotel.apk
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/LodosKentHotel.apk | head -n 10
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/LodosKentHotel.apk > apk-info.txt
+          head -n 10 apk-info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: LodosKentHotel-APK
